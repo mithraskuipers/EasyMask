@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EasyMask</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="wordmark">EASYMASK<span class="dot">·</span></div>
+    <p class="tagline">MP4 in, transparent GIFs or PNG sequences out</p>
+  </header>
+
+  <main class="layout">
+
+    <section class="stage">
+      <div id="dropzone" class="dropzone">
+        <input type="file" id="fileInput" accept="video/mp4,.mp4" hidden />
+        <video id="sourceVideo" hidden playsinline muted preload="auto"></video>
+        <canvas id="previewCanvas"></canvas>
+
+        <div class="dropHint">
+          <p class="dropHintTitle">Drop an .mp4 here</p>
+          <p class="dropHintSub">or</p>
+          <button id="browseBtn" type="button">Browse files</button>
+        </div>
+
+        <div class="fileTag">
+          <span class="fileTagLabel">file</span>
+          <span id="fileName">none</span>
+        </div>
+      </div>
+
+      <p id="clickHint" class="clickHint" hidden>
+        Your browser doesn't support the native eyedropper. Click directly on the frame above to sample a color instead.
+      </p>
+    </section>
+
+    <aside class="controls">
+
+      <section class="controlBlock">
+        <h2><span class="idx">01</span>Color to remove</h2>
+        <button id="pickColorBtn" type="button" class="btnPrimary">Pick color with eyedropper</button>
+        <div class="swatchRow">
+          <div id="swatch" class="swatch"></div>
+          <span id="swatchHex" class="mono">none picked yet</span>
+        </div>
+      </section>
+
+      <section class="controlBlock">
+        <h2><span class="idx">02</span>Key settings</h2>
+
+        <label class="sliderRow">
+          <span class="sliderLabel">Tolerance</span>
+          <input id="tolerance" type="range" min="0" max="100" value="28" />
+          <span id="toleranceVal" class="mono sliderVal">28</span>
+        </label>
+
+        <label class="sliderRow">
+          <span class="sliderLabel">Edge feather</span>
+          <input id="feather" type="range" min="0" max="100" value="12" />
+          <span id="featherVal" class="mono sliderVal">12</span>
+        </label>
+      </section>
+
+      <section class="controlBlock">
+        <h2><span class="idx">03</span>Output</h2>
+
+        <label class="sliderRow">
+          <span class="sliderLabel">Frame rate</span>
+          <input id="fps" type="range" min="4" max="24" value="12" />
+          <span id="fpsVal" class="mono sliderVal">12 fps</span>
+        </label>
+
+        <label class="sliderRow">
+          <span class="sliderLabel">Max width</span>
+          <input id="maxWidth" type="range" min="120" max="1280" step="20" value="480" />
+          <span id="maxWidthVal" class="mono sliderVal">480px</span>
+        </label>
+
+        <label class="sliderRow">
+          <span class="sliderLabel">Quality</span>
+          <input id="quality" type="range" min="1" max="20" value="8" />
+          <span id="qualityVal" class="mono sliderVal">8</span>
+        </label>
+        <p class="hintText">Quality is gif.js's sampling step. Lower is sharper and slower, higher is faster and coarser.</p>
+      </section>
+
+      <button id="convertBtn" type="button" class="btnConvert" disabled>Convert &amp; save as GIF</button>
+
+      <div id="progressWrap" class="progressWrap" hidden>
+        <div class="progressTrack"><div id="progressBar" class="progressBar"></div></div>
+        <span id="progressLabel" class="mono progressLabel">Reading video…</span>
+      </div>
+
+      <div id="status" class="status" data-tone="idle">Drop an mp4 to begin.</div>
+    </aside>
+
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2019",
+    "lib": ["ES2019", "DOM"],
+    "strict": true,
+    "noImplicitAny": true,
+    "removeComments": false,
+    "newLine": "lf"
+  },
+  "files": ["app.ts"]
+}
