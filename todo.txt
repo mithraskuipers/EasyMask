@@ -1,0 +1,2 @@
+no please support other format than gif for animations with transparancy that are also supported by powerpoint....there must be some
+Currently the glow effect in the gif output is terribly looking and can't be fixed.

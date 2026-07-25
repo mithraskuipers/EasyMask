@@ -1,4 +1,4 @@
-// Chroma Key -> Transparent GIF
+// Chroma Key -> Transparent GIF / PNG
 // No build step needed at runtime: this file is pre-compiled to app.js.
 // Everything here runs locally in the browser. No ffmpeg, no server-side
 // processing, no uploads. gif.js (vendor/gif.js + vendor/gif.worker.js)
@@ -117,26 +117,38 @@ const MAGIC_HEX_GIFJS = `0x${MAGIC_HEX.slice(1)}`;
 // App state
 // ---------------------------------------------------------------------
 
+type MediaType = "video" | "image";
+
 interface State {
   file: File | null;
-  videoUrl: string | null;
+  mediaType: MediaType | null;
+  mediaUrl: string | null;
   keyColor: [number, number, number] | null;
   tolerance: number; // 0-100
   feather: number; // 0-100, softens the edge of the key
   fps: number;
   maxWidth: number;
   quality: number; // gif.js quality, lower = better/slower
+  glow: boolean; // optional colored halo, hides rough cutout edges
+  glowStrength: number; // 0-100
+  previewBg: "checker" | "white" | "black" | "keycolor" | "custom"; // preview-only backdrop
+  previewBgCustom: string; // hex, used when previewBg === "custom"
 }
 
 const state: State = {
   file: null,
-  videoUrl: null,
+  mediaType: null,
+  mediaUrl: null,
   keyColor: null,
   tolerance: 28,
   feather: 12,
   fps: 12,
   maxWidth: 480,
   quality: 8,
+  glow: false,
+  glowStrength: 40,
+  previewBg: "checker",
+  previewBgCustom: "#3355ff",
 };
 
 // ---------------------------------------------------------------------
@@ -161,6 +173,18 @@ const toleranceSlider = $<HTMLInputElement>("tolerance");
 const toleranceVal = $<HTMLSpanElement>("toleranceVal");
 const featherSlider = $<HTMLInputElement>("feather");
 const featherVal = $<HTMLSpanElement>("featherVal");
+
+const glowToggle = $<HTMLInputElement>("glowToggle");
+const glowStrengthSlider = $<HTMLInputElement>("glowStrength");
+const glowStrengthVal = $<HTMLSpanElement>("glowStrengthVal");
+
+const bgSwatchBtns = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".bgSwatchBtn[data-bg]")
+);
+const bgSwatchKeyPreview = $<HTMLSpanElement>("bgSwatchKeyPreview");
+const bgCustomColor = $<HTMLInputElement>("bgCustomColor");
+
+const fpsQualityGroup = $<HTMLDivElement>("fpsQualityGroup");
 const fpsSlider = $<HTMLInputElement>("fps");
 const fpsVal = $<HTMLSpanElement>("fpsVal");
 const widthSlider = $<HTMLInputElement>("maxWidth");
@@ -174,7 +198,8 @@ const progressBar = $<HTMLDivElement>("progressBar");
 const progressLabel = $<HTMLSpanElement>("progressLabel");
 const statusEl = $<HTMLDivElement>("status");
 
-let rawFrameData: ImageData | null = null; // first-frame pixels, undisturbed
+let rawFrameData: ImageData | null = null; // first-frame/image pixels, undisturbed
+let sourceImageEl: HTMLImageElement | null = null;
 
 // ---------------------------------------------------------------------
 // File loading (drag & drop + browse)
@@ -211,26 +236,58 @@ fileInput.addEventListener("change", () => {
   if (f) loadFile(f);
 });
 
+function detectMediaType(file: File): MediaType | null {
+  if (file.type.includes("video") || /\.mp4$/i.test(file.name)) return "video";
+  if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp)$/i.test(file.name)) return "image";
+  return null;
+}
+
 function loadFile(file: File): void {
-  if (!file.type.includes("video") && !/\.mp4$/i.test(file.name)) {
-    setStatus("That doesn't look like a video file. Drop an .mp4 instead.", "error");
+  const mediaType = detectMediaType(file);
+  if (!mediaType) {
+    setStatus("That doesn't look like a video or image file. Drop an .mp4 or an image instead.", "error");
     return;
   }
+
   state.file = file;
+  state.mediaType = mediaType;
   state.keyColor = null;
+  rawFrameData = null;
+  sourceImageEl = null;
   swatch.style.background = "transparent";
   swatchHex.textContent = "none picked yet";
   fileNameEl.textContent = file.name;
 
-  if (state.videoUrl) URL.revokeObjectURL(state.videoUrl);
-  state.videoUrl = URL.createObjectURL(file);
-  sourceVideo.src = state.videoUrl;
+  if (state.mediaUrl) URL.revokeObjectURL(state.mediaUrl);
+  state.mediaUrl = URL.createObjectURL(file);
+
   convertBtn.disabled = true;
   dropzone.classList.add("hasFile");
-  setStatus("Loading first frame…", "busy");
+
+  // fps/quality only make sense for GIF (video) output.
+  fpsQualityGroup.hidden = mediaType === "image";
+  convertBtn.textContent = mediaType === "video" ? "Convert & save as GIF" : "Remove background & save as PNG";
+
+  if (mediaType === "video") {
+    sourceVideo.src = state.mediaUrl;
+    setStatus("Loading first frame…", "busy");
+  } else {
+    setStatus("Loading image…", "busy");
+    const img = new Image();
+    img.onload = () => {
+      sourceImageEl = img;
+      drawFirstImageFrame();
+      setStatus("Image loaded. Pick the color you want to remove.", "idle");
+    };
+    img.onerror = () => {
+      setStatus("Couldn't load that image.", "error");
+    };
+    img.src = state.mediaUrl;
+  }
 }
 
 sourceVideo.addEventListener("loadeddata", async () => {
+  if (state.mediaType !== "video") return;
   await seekTo(sourceVideo, 0);
   drawFirstFrame();
   setStatus("Frame loaded. Pick the color you want to remove.", "idle");
@@ -243,6 +300,17 @@ function drawFirstFrame(): void {
   previewCanvas.height = vh;
   previewCtx.drawImage(sourceVideo, 0, 0, vw, vh);
   rawFrameData = previewCtx.getImageData(0, 0, vw, vh);
+  renderPreviewWithKey();
+}
+
+function drawFirstImageFrame(): void {
+  if (!sourceImageEl) return;
+  const iw = sourceImageEl.naturalWidth;
+  const ih = sourceImageEl.naturalHeight;
+  previewCanvas.width = iw;
+  previewCanvas.height = ih;
+  previewCtx.drawImage(sourceImageEl, 0, 0, iw, ih);
+  rawFrameData = previewCtx.getImageData(0, 0, iw, ih);
   renderPreviewWithKey();
 }
 
@@ -285,12 +353,15 @@ function setKeyColor(rgb: [number, number, number]): void {
   const hex = rgbToHex(...rgb);
   swatch.style.background = hex;
   swatchHex.textContent = hex;
+  bgSwatchKeyPreview.style.background = hex;
+  (bgSwatchKeyPreview.closest("button") as HTMLButtonElement | null)?.removeAttribute("disabled");
   convertBtn.disabled = !state.file;
   renderPreviewWithKey();
 }
 
 // ---------------------------------------------------------------------
-// Live "what will be removed" preview (checkerboard = transparent)
+// Chroma key core: continuous alpha mask (used for preview, PNG and,
+// after binarizing, GIF frames too)
 // ---------------------------------------------------------------------
 
 function colorDistance(r: number, g: number, b: number, key: [number, number, number]): number {
@@ -300,9 +371,10 @@ function colorDistance(r: number, g: number, b: number, key: [number, number, nu
   return Math.sqrt(dr * dr + dg * dg + db * db);
 }
 
-// Applies chroma key to a copy of `src` and paints result into `destCtx`.
-// Returns nothing; mutates a working copy so the original frame data is safe.
-function applyChromaKey(
+// Applies chroma key to a copy of `src`, producing a *real* alpha channel
+// (not gif.js's binary color-key trick). Fully transparent inside the hard
+// cut, a smooth ramp across the feather band, fully opaque beyond it.
+function applyChromaKeyAlpha(
   src: ImageData,
   key: [number, number, number],
   tolerancePct: number,
@@ -321,25 +393,133 @@ function applyChromaKey(
     const dist = colorDistance(r, g, b, key);
 
     if (dist <= hardCut) {
-      data[i] = MAGIC_TRANSPARENT[0];
-      data[i + 1] = MAGIC_TRANSPARENT[1];
-      data[i + 2] = MAGIC_TRANSPARENT[2];
-      data[i + 3] = 255;
+      data[i + 3] = 0;
     } else if (dist <= hardCut + featherRange) {
-      // Blend toward the magic color across the feather band so edges
-      // don't look hard-cut. GIF only supports binary transparency, so
-      // anything past the halfway point of the band still gets cut.
-      const t = (dist - hardCut) / featherRange;
-      if (t < 0.5) {
-        data[i] = MAGIC_TRANSPARENT[0];
-        data[i + 1] = MAGIC_TRANSPARENT[1];
-        data[i + 2] = MAGIC_TRANSPARENT[2];
-        data[i + 3] = 255;
-      }
+      const t = (dist - hardCut) / featherRange; // 0 (fully keyed) -> 1 (fully opaque)
+      data[i + 3] = Math.round(t * 255);
     }
+    // else: beyond the feather band, leave the original (opaque) alpha alone.
   }
   return out;
 }
+
+// The cut-out subject on its own transparent canvas.
+function buildSubjectCanvas(
+  raw: ImageData,
+  key: [number, number, number],
+  tolerancePct: number,
+  featherPct: number
+): HTMLCanvasElement {
+  const alphaData = applyChromaKeyAlpha(raw, key, tolerancePct, featherPct);
+  const c = document.createElement("canvas");
+  c.width = raw.width;
+  c.height = raw.height;
+  c.getContext("2d")!.putImageData(alphaData, 0, 0);
+  return c;
+}
+
+// A soft, blurred halo shaped like the subject but filled with the removed
+// key color - this is what hides rough/jagged cutout edges.
+function buildGlowCanvas(
+  subjectCanvas: HTMLCanvasElement,
+  keyColor: [number, number, number],
+  strengthPct: number
+): HTMLCanvasElement {
+  const w = subjectCanvas.width;
+  const h = subjectCanvas.height;
+  const keyHex = rgbToHex(...keyColor);
+
+  // Silhouette: same alpha shape as the subject, flat-filled with the key color.
+  const silhouette = document.createElement("canvas");
+  silhouette.width = w;
+  silhouette.height = h;
+  const sCtx = silhouette.getContext("2d")!;
+  sCtx.drawImage(subjectCanvas, 0, 0);
+  sCtx.globalCompositeOperation = "source-in";
+  sCtx.fillStyle = keyHex;
+  sCtx.fillRect(0, 0, w, h);
+  sCtx.globalCompositeOperation = "source-over";
+
+  // Blur the silhouette so it spreads into a soft halo past the subject edge.
+  const blurPx = 2 + (strengthPct / 100) * 28; // ~2-30px
+  const glow = document.createElement("canvas");
+  glow.width = w;
+  glow.height = h;
+  const gCtx = glow.getContext("2d")!;
+  gCtx.filter = `blur(${blurPx}px)`;
+  gCtx.drawImage(silhouette, 0, 0);
+  gCtx.filter = "none";
+
+  return glow;
+}
+
+// Full pipeline: subject cutout + optional colored glow, composited onto a
+// transparent canvas. Used by the live preview, GIF frame export and PNG
+// export alike, so all three always match.
+function renderKeyedComposite(
+  raw: ImageData,
+  key: [number, number, number],
+  tolerancePct: number,
+  featherPct: number,
+  glowEnabled: boolean,
+  glowStrengthPct: number
+): HTMLCanvasElement {
+  const subject = buildSubjectCanvas(raw, key, tolerancePct, featherPct);
+  const out = document.createElement("canvas");
+  out.width = raw.width;
+  out.height = raw.height;
+  const ctx = out.getContext("2d")!;
+
+  if (glowEnabled) {
+    const glow = buildGlowCanvas(subject, key, glowStrengthPct);
+    const glowOpacity = 0.55 + (glowStrengthPct / 100) * 0.45; // 0.55-1.0
+    ctx.globalAlpha = glowOpacity;
+    ctx.drawImage(glow, 0, 0);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.drawImage(subject, 0, 0);
+  return out;
+}
+
+// gif.js only supports binary transparency (via color-keying, not real
+// alpha). A flat 50% cutoff turns any smooth gradient - most importantly the
+// blurred glow - into a hard-edged, flat-colored blob. Ordered (Bayer 4x4)
+// dithering instead scatters the opaque/transparent decision per pixel with
+// a density that tracks the original alpha, so a fade reads as a fading
+// stipple instead of a cliff. The pattern is fixed to pixel position (not
+// randomized per frame), so it stays stable across frames instead of
+// flickering/sparkling during playback.
+const BAYER_4X4 = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+];
+
+function binarizeForGif(img: ImageData): void {
+  const data = img.data;
+  const width = img.width;
+  for (let i = 0; i < data.length; i += 4) {
+    const pixelIndex = i / 4;
+    const x = pixelIndex % width;
+    const y = Math.floor(pixelIndex / width);
+    // Each Bayer cell maps to an evenly-spaced threshold in (0, 1).
+    const threshold = (BAYER_4X4[y % 4][x % 4] + 0.5) / 16;
+    const alpha01 = data[i + 3] / 255;
+
+    if (alpha01 < threshold) {
+      data[i] = MAGIC_TRANSPARENT[0];
+      data[i + 1] = MAGIC_TRANSPARENT[1];
+      data[i + 2] = MAGIC_TRANSPARENT[2];
+    }
+    data[i + 3] = 255;
+  }
+}
+
+// ---------------------------------------------------------------------
+// Live "what will be removed" preview (checkerboard = transparent)
+// ---------------------------------------------------------------------
 
 function renderPreviewWithKey(): void {
   if (!rawFrameData) return;
@@ -350,23 +530,45 @@ function renderPreviewWithKey(): void {
     previewCtx.putImageData(rawFrameData, 0, 0);
     return;
   }
-  const keyed = applyChromaKey(rawFrameData, state.keyColor, state.tolerance, state.feather);
 
-  // Draw checkerboard first, then composite keyed pixels (skip magic color).
-  drawCheckerboard(previewCtx, w, h);
-  for (let i = 0; i < keyed.data.length; i += 4) {
-    const r = keyed.data[i];
-    const g = keyed.data[i + 1];
-    const b = keyed.data[i + 2];
-    if (r === MAGIC_TRANSPARENT[0] && g === MAGIC_TRANSPARENT[1] && b === MAGIC_TRANSPARENT[2]) {
-      keyed.data[i + 3] = 0;
-    }
+  drawPreviewBackground(previewCtx, w, h);
+  const composite = renderKeyedComposite(
+    rawFrameData,
+    state.keyColor,
+    state.tolerance,
+    state.feather,
+    state.glow,
+    state.glowStrength
+  );
+  previewCtx.drawImage(composite, 0, 0);
+}
+
+// Test-only backdrop behind the preview cutout - lets you check the edges
+// (and the glow) against whatever background you actually plan to use.
+// Purely cosmetic: never affects the exported GIF/PNG, which stay transparent.
+function drawPreviewBackground(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  switch (state.previewBg) {
+    case "white":
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      break;
+    case "black":
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, w, h);
+      break;
+    case "keycolor":
+      ctx.fillStyle = state.keyColor ? rgbToHex(...state.keyColor) : "#000000";
+      ctx.fillRect(0, 0, w, h);
+      break;
+    case "custom":
+      ctx.fillStyle = state.previewBgCustom;
+      ctx.fillRect(0, 0, w, h);
+      break;
+    case "checker":
+    default:
+      drawCheckerboard(ctx, w, h);
+      break;
   }
-  const bitmap = document.createElement("canvas");
-  bitmap.width = w;
-  bitmap.height = h;
-  bitmap.getContext("2d")!.putImageData(keyed, 0, 0);
-  previewCtx.drawImage(bitmap, 0, 0);
 }
 
 function drawCheckerboard(ctx: CanvasRenderingContext2D, w: number, h: number): void {
@@ -378,6 +580,13 @@ function drawCheckerboard(ctx: CanvasRenderingContext2D, w: number, h: number): 
       ctx.fillRect(x, y, size, size);
     }
   }
+}
+
+function setPreviewBg(bg: State["previewBg"]): void {
+  state.previewBg = bg;
+  bgSwatchBtns.forEach((b) => b.classList.toggle("active", b.dataset.bg === bg));
+  bgCustomColor.classList.toggle("active", bg === "custom");
+  renderPreviewWithKey();
 }
 
 // ---------------------------------------------------------------------
@@ -406,12 +615,35 @@ wireSlider(featherSlider, featherVal, (n) => {
   state.feather = n;
   renderPreviewWithKey();
 });
+wireSlider(glowStrengthSlider, glowStrengthVal, (n) => {
+  state.glowStrength = n;
+  renderPreviewWithKey();
+});
 wireSlider(fpsSlider, fpsVal, (n) => (state.fps = n), " fps");
 wireSlider(widthSlider, widthVal, (n) => (state.maxWidth = n), "px");
 wireSlider(qualitySlider, qualityVal, (n) => (state.quality = n));
 
+glowToggle.addEventListener("change", () => {
+  state.glow = glowToggle.checked;
+  glowStrengthSlider.disabled = !state.glow;
+  renderPreviewWithKey();
+});
+glowStrengthSlider.disabled = !state.glow;
+
+bgSwatchBtns.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const bg = btn.dataset.bg as State["previewBg"] | undefined;
+    if (bg) setPreviewBg(bg);
+  });
+});
+bgCustomColor.addEventListener("input", () => {
+  state.previewBgCustom = bgCustomColor.value;
+  setPreviewBg("custom");
+});
+setPreviewBg(state.previewBg); // sync active-swatch styling on load
+
 // ---------------------------------------------------------------------
-// Conversion: walk the video, key each frame, encode as GIF
+// Conversion
 // ---------------------------------------------------------------------
 
 convertBtn.addEventListener("click", () => {
@@ -423,11 +655,15 @@ async function convert(): Promise<void> {
   convertBtn.disabled = true;
   progressWrap.hidden = false;
   progressBar.style.width = "0%";
-  progressLabel.textContent = "Reading video…";
+  progressLabel.textContent = state.mediaType === "video" ? "Reading video…" : "Preparing image…";
   setStatus("Converting…", "busy");
 
   try {
-    await runConversion();
+    if (state.mediaType === "video") {
+      await runVideoConversion();
+    } else {
+      await runImageConversion();
+    }
   } catch (err) {
     console.error(err);
     setStatus(`Conversion failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -435,7 +671,9 @@ async function convert(): Promise<void> {
   }
 }
 
-async function runConversion(): Promise<void> {
+// -------- Video -> GIF --------
+
+async function runVideoConversion(): Promise<void> {
   const keyColor = state.keyColor!;
   const duration = sourceVideo.duration;
   if (!isFinite(duration) || duration <= 0) {
@@ -476,8 +714,19 @@ async function runConversion(): Promise<void> {
     await seekTo(sourceVideo, t);
     workCtx.drawImage(sourceVideo, 0, 0, outW, outH);
     const frame = workCtx.getImageData(0, 0, outW, outH);
-    const keyed = applyChromaKey(frame, keyColor, state.tolerance, state.feather);
-    workCtx.putImageData(keyed, 0, 0);
+
+    const composite = renderKeyedComposite(
+      frame,
+      keyColor,
+      state.tolerance,
+      state.feather,
+      state.glow,
+      state.glowStrength
+    );
+    const compositeData = composite.getContext("2d")!.getImageData(0, 0, outW, outH);
+    binarizeForGif(compositeData);
+    workCtx.putImageData(compositeData, 0, 0);
+
     gif.addFrame(work, { delay: frameDelay, copy: true });
 
     const pct = Math.round(((i + 1) / totalFrames) * 45); // reading = first 45%
@@ -501,6 +750,57 @@ async function runConversion(): Promise<void> {
   });
 
   gif.render();
+}
+
+// -------- Still image -> PNG --------
+
+async function runImageConversion(): Promise<void> {
+  if (!sourceImageEl || !state.keyColor) {
+    convertBtn.disabled = false;
+    return;
+  }
+
+  progressLabel.textContent = "Removing background…";
+  progressBar.style.width = "30%";
+
+  const iw = sourceImageEl.naturalWidth;
+  const ih = sourceImageEl.naturalHeight;
+  const scale = Math.min(1, state.maxWidth / iw);
+  const outW = Math.max(1, Math.round(iw * scale));
+  const outH = Math.max(1, Math.round(ih * scale));
+
+  const work = document.createElement("canvas");
+  work.width = outW;
+  work.height = outH;
+  const workCtx = work.getContext("2d", { willReadFrequently: true })!;
+  workCtx.drawImage(sourceImageEl, 0, 0, outW, outH);
+  const frame = workCtx.getImageData(0, 0, outW, outH);
+
+  progressBar.style.width = "60%";
+  progressLabel.textContent = "Rendering…";
+
+  // Real (non-binary) alpha, since PNG - unlike GIF - supports full transparency.
+  const composite = renderKeyedComposite(
+    frame,
+    state.keyColor,
+    state.tolerance,
+    state.feather,
+    state.glow,
+    state.glowStrength
+  );
+
+  composite.toBlob((blob) => {
+    if (!blob) {
+      setStatus("Could not create the PNG.", "error");
+      convertBtn.disabled = false;
+      return;
+    }
+    progressBar.style.width = "100%";
+    progressLabel.textContent = "Done";
+    downloadBlob(blob, `${baseName(state.file!.name)}.png`);
+    setStatus("Saved. Check your downloads folder.", "ok");
+    convertBtn.disabled = false;
+  }, "image/png");
 }
 
 function downloadBlob(blob: Blob, filename: string): void {

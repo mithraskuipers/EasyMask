@@ -23,6 +23,13 @@
   box-sizing: border-box;
 }
 
+/* Author stylesheets otherwise beat the UA [hidden] rule on elements that
+   have their own `display` declared (e.g. our grid/flex containers), so
+   make `hidden` win explicitly wherever we rely on it for show/hide logic. */
+[hidden] {
+  display: none !important;
+}
+
 html, body {
   margin: 0;
   background: var(--bg);
@@ -271,11 +278,102 @@ button {
   color: var(--textDim);
 }
 
+.toggleRow {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--textDim);
+  cursor: pointer;
+}
+
+.toggleRow input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+#fpsQualityGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .sliderRow {
   display: grid;
   grid-template-columns: 92px 1fr 56px;
   align-items: center;
   gap: 10px;
+}
+
+.sliderRow:has(input:disabled) .sliderLabel,
+.sliderRow:has(input:disabled) .sliderVal {
+  color: var(--textFaint);
+}
+
+.bgSwatchRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bgSwatchBtn {
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  background: var(--panelRaised);
+  cursor: pointer;
+}
+
+.bgSwatchBtn:hover:not(:disabled) {
+  border-color: var(--textDim);
+}
+
+.bgSwatchBtn.active {
+  border-color: var(--accent);
+}
+
+.bgSwatchBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.bgSwatchPreview {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.bgSwatchChecker {
+  background: repeating-conic-gradient(#2a2d34 0% 25%, #1c1e23 0% 50%) 0 0 / 10px 10px;
+}
+
+.bgSwatchKey {
+  background: var(--border);
+}
+
+.bgCustomColorInput {
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  background: var(--panelRaised);
+  cursor: pointer;
+}
+
+.bgCustomColorInput.active {
+  border-color: var(--accent);
+}
+
+.bgCustomColorInput::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.bgCustomColorInput::-webkit-color-swatch {
+  border: none;
 }
 
 .sliderLabel {
